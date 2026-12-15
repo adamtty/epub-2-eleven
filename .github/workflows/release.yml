@@ -1,0 +1,208 @@
+name: Release
+
+# Pushing a tag like v0.2.0 builds the app on macOS and publishes it as a GitHub release.
+# The tag must match the version in Cargo.toml.
+# "Run workflow", and pull requests that touch the release build, do a dry run: the same build and packaging, ad-hoc signed, published nowhere.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  # dry run on pull requests that change how releases are built, so they're caught before a tag
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/build-app.sh"
+      - "scripts/third-party-licenses.py"
+      - "scripts/sign-release.sh"
+      - "app/macos/**"
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # renovate: datasource=github-releases depName=rust-lang/rust
+  RUST_VERSION: 1.100.1
+  # Xcode's linker and SDK are recorded in the app's binary, so a rebuild matches only with the same Xcode. Pinned here
+  # (the runner image's default changes from month to month) and written to BUILDINFO on each release, so anyone
+  # rebuilding it knows which one to use. Bump by hand, to a version the macos-26 image has.
+  XCODE_VERSION: "26.6"
+
+jobs:
+  build:
+    name: Build app
+    runs-on: macos-26
+    timeout-minutes: 45
+    # the Apple signing secrets live in "release", which only v* tags can use; dry runs get none
+    environment: ${{ github.event_name == 'push' && 'release' || 'release-dry-run' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Xcode ${{ env.XCODE_VERSION }}
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          xcodebuild -version
+
+      - name: Tag matches the app version
+        if: github.event_name == 'push'
+        run: |
+          tag=${GITHUB_REF_NAME#v}
+          # the workspace's version, which the app and its Info.plist take
+          crate=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if [ "$tag" != "$crate" ]; then
+            echo "::error::tag v$tag doesn't match Cargo.toml ($crate)"
+            exit 1
+          fi
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-apple-darwin
+          rustup default "$RUST_VERSION"
+
+      # Signing happens in a second pass (below), so the Apple secrets are never in the environment
+      # while dependency code (build scripts, proc-macros) runs.
+      - name: Signing mode
+        env:
+          HAVE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          HAVE_API_KEY: ${{ secrets.APPLE_API_KEY_P8 != '' }}
+        run: |
+          if [ "$HAVE_CERTIFICATE" = true ] && [ "$HAVE_API_KEY" = true ]; then
+            echo "SIGNED=1" >> "$GITHUB_ENV"
+            echo "Developer ID signing and notarisation"
+          else
+            echo "SIGNED=0" >> "$GITHUB_ENV"
+            echo "::warning::No Apple signing secrets: the app is ad-hoc signed, so Gatekeeper blocks it until the user clicks Open Anyway."
+          fi
+
+      # scripts/build-app.sh remaps the checkout and cargo-home paths, so the binary doesn't depend on where it was built;
+      # a rebuild of a release uses the same script.
+      - name: Build (no secrets)
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: scripts/build-app.sh
+
+      # Everything is compiled already (same script, same flags), so cargo has nothing to rebuild and no dependency code
+      # runs again: this pass only re-bundles, signs with the Developer ID and notarises (scripts/sign-release.sh).
+      - name: Sign and notarise
+        if: env.SIGNED == '1'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          umask 077
+          export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY_PATH"
+          unset APPLE_API_KEY_P8
+          trap 'rm -f "$APPLE_API_KEY_PATH"' EXIT
+          scripts/sign-release.sh
+
+      - name: Check the signature
+        run: |
+          app="target/release/bundle/macos/epub-2-eleven.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          if [ "$SIGNED" = 1 ]; then
+            spctl --assess --type execute --verbose=4 "$app"
+            xcrun stapler validate "$app"
+          fi
+
+      - name: Package
+        run: |
+          mkdir dist
+          # a tag on release; on a pull-request dry run the ref is "3/merge", so no slashes in the name
+          zip="dist/epub-2-eleven-${GITHUB_REF_NAME//\//-}-macos-arm64.zip"
+          ditto -c -k --keepParent "target/release/bundle/macos/epub-2-eleven.app" "$zip"
+          cp THIRD_PARTY_NOTICES.md "target/release/bundle/macos/epub-2-eleven.app/Contents/Resources/THIRD_PARTY_LICENSES.txt" dist/
+          # what a rebuild needs to match
+          {
+            echo "commit: $GITHUB_SHA"
+            echo "xcode: $(xcodebuild -version | tr '\n' ' ' | sed 's/ *$//')"
+            echo "macos-sdk: $(xcrun --show-sdk-version)"
+            echo "rust: $(rustc -V)"
+            echo "runner-image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          } > dist/BUILDINFO
+          cat dist/BUILDINFO
+          (cd dist && shasum -a 256 -- * > SHA256SUMS)
+          cat dist/SHA256SUMS
+          echo "$SIGNED" > dist/.signed
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          include-hidden-files: true
+          retention-days: 7
+
+  publish:
+    name: Publish release
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the build-provenance attestation
+      attestations: write # store it
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+            uploads.github.com:443
+            fulcio.sigstore.dev:443
+            rekor.sigstore.dev:443
+            tuf-repo-cdn.sigstore.dev:443
+            results-receiver.actions.githubusercontent.com:443
+            productionresultssa0.blob.core.windows.net:443
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+
+      - name: Build provenance
+        id: provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.zip
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          cd dist
+          zip=$(ls -- *.zip)
+          # the signed SLSA provenance, attached so it can be checked offline (and so tools find it)
+          cp "$PROVENANCE" "$zip.intoto.jsonl"
+          if [ "$(cat .signed)" = 1 ]; then
+            opening="Signed with a Developer ID and notarised by Apple: unzip it, move it to Applications and open it."
+          else
+            opening="This build isn't signed with an Apple Developer ID, so macOS blocks it the first time. Unzip it, move it to Applications and try to open it; then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway** (once). Or, in Terminal: \`xattr -dr com.apple.quarantine /Applications/epub-2-eleven.app\`."
+          fi
+          cat > notes.md <<EOF
+          **Download:** \`$zip\` (Apple Silicon, macOS 11+). $opening
+
+          **Verify:** \`shasum -a 256 -c SHA256SUMS\`, and \`gh attestation verify $zip --repo $REPO\` to check it was built by this repository's release workflow. To rebuild it yourself and check every byte matches: \`scripts/verify-release.sh $GITHUB_REF_NAME\` (see the README's *Reproducible builds*).
+          EOF
+          gh release create "$GITHUB_REF_NAME" --repo "$REPO" --verify-tag --title "epub-2-eleven ${GITHUB_REF_NAME}" \
+            --notes-file notes.md --generate-notes -- *.zip *.zip.intoto.jsonl SHA256SUMS BUILDINFO THIRD_PARTY_NOTICES.md THIRD_PARTY_LICENSES.txt
