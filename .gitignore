@@ -17,3 +17,5 @@ timeout-*
 oom-*
 /*.epub
 *-elevenlabs.epub
+# Rust build output
+/target/
