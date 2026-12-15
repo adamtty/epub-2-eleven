@@ -1,19 +1,11 @@
-.venv/
-__pycache__/
-*.pyc
-.pytest_cache/
-.ruff_cache/
-.hypothesis/
-dist/
-build/
-*.egg-info/
 .DS_Store
 .env
 .env.*
 # local outputs: fuzz runs, demo books, exported copies
-crashes/
-crash-*
-timeout-*
-oom-*
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/coverage/
 /*.epub
 *-elevenlabs.epub
+# Rust build output
+/target/

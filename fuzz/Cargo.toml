@@ -1,0 +1,34 @@
+# cargo-fuzz targets for the cleaner in core/ (none of the app is built).
+# Run: cargo +nightly fuzz run chapter fuzz/corpus/chapter   (needs `cargo install cargo-fuzz`)
+[package]
+name = "epub-2-eleven-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+epub-2-eleven-core = { path = "../core" }
+libfuzzer-sys = "0.4.13"
+tempfile = "3"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[[bin]]
+name = "chapter"
+path = "fuzz_targets/chapter.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "package"
+path = "fuzz_targets/package.rs"
+test = false
+doc = false
+bench = false
+
+# its own workspace, so it's never built as part of the app
+[workspace]
+members = ["."]

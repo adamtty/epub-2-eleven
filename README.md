@@ -15,10 +15,11 @@ ElevenLabs turns an EPUB into an audiobook by reading out every word in it. That
 copyright page, the table of contents, "47" at the bottom of every page, the running head at the top,
 and the little "1" after a sentence that points at a footnote. You pay per character for all of it.
 
-epub-2-eleven opens the book in a local page, works out which parts are the book and which are
-furniture, and shows you the result before you commit: struck-out lines are cut, and one click puts
-any of them back. Then it writes a clean EPUB 3 holding just the text the voice should read. The cover
-image and the title metadata stay, so the book still looks right in ElevenLabs.
+epub-2-eleven is a small native Mac app. Open a book and it works out which parts are the book and
+which are furniture, and shows you the result before you commit: struck-out lines are cut, and one
+click puts any of them back. Then it writes a clean EPUB 3 holding just the text the voice should
+read, ready for ElevenReader or ElevenLabs. The cover image and the title metadata stay, so the book
+still looks right in your library.
 
 ![A chapter open in epub-2-eleven: running heads and page numbers are struck out, the chapter list on the left shows the front matter left out](docs/chapter.png)
 
@@ -48,35 +49,34 @@ EPUB 2 guide), then from headings and filenames. Running heads and page numbers 
 repeats from chapter to chapter.
 
 The **What the voice reads** tab shows the exact text that will be exported, with a live character
-count, so you know what ElevenLabs will bill before you upload.
+count, so you know what ElevenLabs will bill before you upload. ⌘1 and ⌘2 switch between the tabs, and
+⌘↑/⌘↓ move between chapters.
 
 ![The "What the voice reads" tab: plain paragraphs of the chapter, no page numbers or headers](docs/voice.png)
 
 ## Install
 
-You need [uv](https://docs.astral.sh/uv/) (or pipx) and Python 3.12 or newer.
-
-```bash
-uv tool install git+https://github.com/adamtty/epub-2-eleven
-epub-2-eleven
-```
-
-That starts the page on a random local port and opens it in your browser. Then either:
-
-- click **Open** (macOS) to choose a file. The cleaned copy is written next to the original as
-  `<name>-elevenlabs.epub`.
-- drop an EPUB onto the page, or click **Browse**. The cleaned copy goes to `~/Downloads`.
-
-Options: `--port 8765` picks a fixed port, and `--no-browser` stops it opening a tab. Press Ctrl-C to
-stop it.
-
-To try it without a book of your own, `scripts/demo_book.py` writes a small sample (the opening of
-*Pride and Prejudice*, with made-up furniture):
+epub-2-eleven is a macOS app for Apple silicon (macOS 11 or newer). Build it from source; you need
+[Rust](https://rustup.rs) and the Xcode command line tools (`xcode-select --install`).
 
 ```bash
 git clone https://github.com/adamtty/epub-2-eleven && cd epub-2-eleven
-uv run python scripts/demo_book.py demo.epub
-uv run epub-2-eleven
+scripts/build-app.sh
+cp -R target/release/bundle/macos/epub-2-eleven.app /Applications/
+```
+
+The app is signed ad hoc, so the first time you open it, right-click it in Finder and choose
+**Open**.
+
+Then open a book: click **Open** (⌘O), drop an EPUB on the window, or use **Open With** on an EPUB
+in Finder. Check the chapters and lines, then click **Export EPUB** (⌘E). The cleaned copy is
+written next to the original as `<name>-elevenlabs.epub`.
+
+To try it without a book of your own, the demo book is the opening of *Pride and Prejudice*, with
+made-up furniture:
+
+```bash
+cargo run -p epub-2-eleven-core --example demo_book -- demo.epub
 ```
 
 ### What it won't do
@@ -91,62 +91,53 @@ uv run epub-2-eleven
 epub-2-eleven runs entirely on your machine and makes no network requests. A book is untrusted
 input, so it's handled like one:
 
-- **Local only.** The server listens on `127.0.0.1` and answers only requests whose `Host` is its own
-  loopback address and port, which blocks DNS-rebinding attacks.
-- **Requests from other sites are refused.** Every request that does anything needs a random token
-  issued when the server starts, plus a same-origin `Origin` and `Sec-Fetch-Site`. These are checked
-  before the request body is read, and bodies are size-capped.
-- **The preview can't run anything.** Chapter HTML is rebuilt from an allowlist of plain text tags
-  and a few attributes. Links, images, scripts, styles, `<base>`, SVG, forms and event handlers never
-  reach the page, and a strict Content-Security-Policy (`default-src 'none'; script-src 'self';
-  base-uri 'none'; object-src 'none'; form-action 'none'`) backs that up.
-- **Safe XML parsing.** XML is parsed with DTDs, entity expansion and network access turned off and
-  libxml2's size limits on, so XXE and "billion laughs" files don't work.
+- **Nothing in a book runs.** The preview is drawn by the app itself as plain styled text, not in a
+  web view, so scripts, links, images, styles, SVG, forms and event handlers in a book never do
+  anything.
+- **Safe XML parsing.** Entities are never expanded, and a DOCTYPE can't pull in anything, so XXE
+  and "billion laughs" files don't work. Malformed chapters fall back to an HTML parser.
 - **No zip bombs.** Each file inside the EPUB is capped at 64 MB unpacked and the whole book at
-  512 MB, whatever the zip headers claim.
-- **Safe writes.** Uploads are written to a private temp folder (`0700`, `O_EXCL | O_NOFOLLOW`) and
-  deleted once parsed. Exports are written to a temp file and renamed into place, so an existing
-  symlink is replaced rather than written through.
+  512 MB, whatever the zip headers claim. The markup is capped at 50,000 nodes a chapter and
+  200,000 a book, and every walk of it is iterative, so deep nesting can't overflow the stack.
+- **Safe writes.** Exports are written to a temp file and renamed into place, so an existing
+  symlink is replaced rather than written through, and a failed export leaves nothing behind.
 - **Fuzzed.** The chapter and package parsers are fuzzed with
-  [Atheris](https://github.com/google/atheris) in CI. That has already found and fixed three crashes,
-  which are kept in `tests/fuzz-corpus/` as regression cases.
+  [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) in CI. Earlier fuzzing found and fixed
+  three crashes, which are kept in `fuzz/corpus/` as regression cases.
 
 Found something? Please see [SECURITY.md](SECURITY.md) and report it privately.
 
 ## Development
 
 ```bash
-uv sync
-uv run pytest                     # unit, server and security tests
-uv run ruff check src tests && uv run ruff format --check src tests
+cargo test --workspace            # cleaning and hostile-file tests
+cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all --check
+cargo run -p epub-2-eleven -- demo.epub   # the app, opening a book
 ```
 
-The fuzzers need Linux x86-64 (that's all Atheris publishes wheels for):
+The fuzzers need nightly Rust and `cargo install cargo-fuzz`:
 
 ```bash
-uv pip install --require-hashes --only-binary :all: -r tests/requirements-fuzz.txt
-python tests/fuzz_chapter.py tests/fuzz-corpus/chapter -max_total_time=60
-python tests/fuzz_package.py tests/fuzz-corpus/package -max_total_time=60
+cd fuzz
+cargo +nightly fuzz run chapter corpus/chapter -- -max_total_time=60
+cargo +nightly fuzz run package corpus/package -- -max_total_time=60
 ```
 
 | Path | What's in it |
 |---|---|
-| `src/epubclean/parse.py` | reads the EPUB: container, package, spine, navigation, cover |
-| `src/epubclean/classify.py` | decides each chapter's role and marks furniture inside chapters |
-| `src/epubclean/render.py` | the spoken text and the sanitised preview, from the same cuts |
-| `src/epubclean/export.py` | writes the clean EPUB 3 |
-| `src/epubclean/server.py` | the local page and its API |
-| `src/epubclean/web/` | the page itself (no build step, no dependencies) |
+| `core/src/epub.rs` | reads the EPUB: container, package, spine, navigation, cover |
+| `core/src/classify.rs` | decides each chapter's role and marks furniture inside chapters |
+| `core/src/render.rs` | the spoken text and the preview, from the same cuts |
+| `core/src/export.rs` | writes the clean EPUB 3 |
+| `core/src/markup.rs`, `tree.rs` | the hardened XML/HTML parsing and the document tree |
+| `app/src/main.rs` | the window |
+| `scripts/build-app.sh` | builds and signs the app bundle |
 
 ## Uninstall
 
-```bash
-uv tool uninstall epub-2-eleven
-```
-
-It keeps no settings or state. Uploads live in a temp folder that's removed when the server stops,
-and the only files it ever writes are the `-elevenlabs.epub` copies you export.
+Drag `epub-2-eleven.app` from Applications to the Bin. It keeps no settings or state; the only
+files it ever writes are the `-elevenlabs.epub` copies you export.
 
 ## License
 
-[MIT](LICENSE). Not affiliated with ElevenLabs.
+[MIT](LICENSE). Third-party licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Not affiliated with ElevenLabs.

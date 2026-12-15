@@ -16,16 +16,16 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # newest CPython that Atheris publishes wheels for (see the fuzzing job)
-  ATHERIS_PYTHON: "3.14"
-  # renovate: datasource=pypi depName=uv
-  UV_VERSION: 0.13.10
+  # renovate: datasource=github-releases depName=rust-lang/rust
+  RUST_VERSION: 1.100.1
   # renovate: datasource=pypi depName=zizmor
   ZIZMOR_VERSION: 1.33.1
-  # renovate: datasource=pypi depName=pip-audit
-  PIP_AUDIT_VERSION: 2.10.1
-  # use the Python that setup-python installed; never download one
-  UV_PYTHON_DOWNLOADS: never
+  # renovate: datasource=pypi depName=shellcheck-py
+  SHELLCHECK_VERSION: 0.11.0.1
+  # cargo-fuzz needs nightly; pinned to a dated build so fuzz runs are reproducible
+  RUST_NIGHTLY: nightly-2026-10-15
+  # renovate: datasource=crate depName=cargo-fuzz
+  CARGO_FUZZ_VERSION: 0.13.2
 
 jobs:
   # Which expensive jobs a pull request needs. Fuzzing runs when the code it fuzzes or the fuzz harnesses change,
@@ -42,7 +42,7 @@ jobs:
       code: ${{ steps.files.outputs.code }}
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
@@ -54,7 +54,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-          FUZZ_PATHS: '^(src/epubclean/.*\.py$|tests/fuzz_|tests/fuzz-corpus/)'
+          FUZZ_PATHS: '^(core/src/|fuzz/)'
           DOCS_PATHS: '^(.*\.md|docs/|LICENSE$|\.github/ISSUE_TEMPLATE/)'
         run: |
           everything() {
@@ -77,87 +77,70 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
             github.com:443
-            release-assets.githubusercontent.com:443
-            objects.githubusercontent.com:443
             pypi.org:443
             files.pythonhosted.org:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.15"
-
-      - name: Install uv
-        run: pipx install "uv==${UV_VERSION}"
-
-      - run: uv sync --locked --group dev --python "$(command -v python)"
-
-      - name: ruff (lint, incl. bandit security rules)
-        run: uv run ruff check src tests scripts
-
-      - name: ruff (formatting)
-        run: uv run ruff format --check src tests scripts
 
       - name: zizmor (workflow security)
         run: pipx run "zizmor==${ZIZMOR_VERSION}" --offline --min-severity low .github/workflows
 
-      - name: JavaScript parses
-        run: node --check src/epubclean/web/app.js
+      - name: shellcheck
+        run: pipx run --spec "shellcheck-py==${SHELLCHECK_VERSION}" shellcheck scripts/*.sh
 
-      # every locked dependency (runtime and dev) against the PyPI advisory database
-      - name: pip-audit (known vulnerabilities in uv.lock)
-        run: |
-          uv export --locked --all-groups --no-emit-project --format requirements-txt > "$RUNNER_TEMP/locked.txt"
-          pipx run "pip-audit==${PIP_AUDIT_VERSION}" --disable-pip --require-hashes -r "$RUNNER_TEMP/locked.txt"
-
-  test:
-    name: Tests (${{ matrix.python }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.12", "3.13", "3.14", "3.15"]
+  rust:
+    name: Rust
+    needs: changes
+    # skipped only on an explicit "false" (a failed Changes job means run it)
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: macos-latest
+    timeout-minutes: 30
     steps:
+      # macOS runners only support audit mode: connections are logged, not blocked
       - name: Harden runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: block
-          allowed-endpoints: >
-            github.com:443
-            release-assets.githubusercontent.com:443
-            objects.githubusercontent.com:443
-            pypi.org:443
-            files.pythonhosted.org:443
+          egress-policy: audit
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          python-version: ${{ matrix.python }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: rust-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
 
-      - name: Install uv
-        run: pipx install "uv==${UV_VERSION}"
+      - name: rustfmt
+        run: cargo fmt --all --check
 
-      - run: uv sync --locked --group dev --python "$(command -v python)"
+      - name: clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Tests
-        run: uv run pytest
+        run: cargo test --locked --workspace
 
-      - name: Package builds and ships the page
+      # the app bundle, ad-hoc signed, as scripts/build-app.sh makes it for anyone building from source
+      - name: App bundle
         run: |
-          uv build --out-dir "$RUNNER_TEMP/dist"
-          python -m zipfile -l "$RUNNER_TEMP"/dist/*.whl | grep -q 'epubclean/web/index.html'
+          rustup target add aarch64-apple-darwin
+          scripts/build-app.sh
+          plutil -p target/release/bundle/macos/epub-2-eleven.app/Contents/Info.plist
 
   fuzz:
     name: Fuzz
@@ -168,51 +151,43 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           allowed-endpoints: >
             github.com:443
-            release-assets.githubusercontent.com:443
-            objects.githubusercontent.com:443
-            pypi.org:443
-            files.pythonhosted.org:443
+            static.rust-lang.org:443
+            index.crates.io:443
+            static.crates.io:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # Atheris only ships Linux x86-64 wheels, for CPython 3.12-3.14 (3.1.0 has none for 3.15). The
-      # version is an expression so Renovate leaves it alone: raise it when an Atheris release adds wheels.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ env.ATHERIS_PYTHON }}
-
-      - name: Install uv
-        run: pipx install "uv==${UV_VERSION}"
-
-      - name: Install the project and Atheris (hash-checked)
+      - name: Nightly Rust and cargo-fuzz
         run: |
-          uv sync --locked --no-dev --python "$(command -v python)"
-          uv pip install --require-hashes --only-binary :all: -r tests/requirements-fuzz.txt
+          rustup toolchain install "$RUST_NIGHTLY" --profile minimal --component rustfmt,clippy
+          cargo +"$RUST_NIGHTLY" install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
 
-      # coverage-guided; -timeout makes any input slower than 10 s (a regex blow-up) a failure
-      - name: Fuzz chapter markup
+      - name: rustfmt and clippy (fuzz targets)
+        working-directory: fuzz
         run: |
-          mkdir -p "$RUNNER_TEMP/chapter" crashes
-          cp tests/fuzz-corpus/chapter/* "$RUNNER_TEMP/chapter/"
-          .venv/bin/python tests/fuzz_chapter.py "$RUNNER_TEMP/chapter" -max_total_time=150 -timeout=10 -rss_limit_mb=2048 -artifact_prefix=crashes/
+          cargo +"$RUST_NIGHTLY" fmt --check
+          cargo +"$RUST_NIGHTLY" clippy --locked --bins -- -D warnings
 
-      - name: Fuzz the package document and navigation
+      # coverage-guided (libFuzzer); -timeout makes any input slower than 10 s a failure
+      - name: Fuzz
         run: |
-          mkdir -p "$RUNNER_TEMP/package" crashes
-          cp tests/fuzz-corpus/package/* "$RUNNER_TEMP/package/"
-          .venv/bin/python tests/fuzz_package.py "$RUNNER_TEMP/package" -max_total_time=120 -timeout=10 -rss_limit_mb=2048 -artifact_prefix=crashes/
+          for t in chapter package; do
+            mkdir -p "$RUNNER_TEMP/corpus/$t"
+            cp fuzz/corpus/"$t"/* "$RUNNER_TEMP/corpus/$t/"
+            cargo +"$RUST_NIGHTLY" fuzz run "$t" "$RUNNER_TEMP/corpus/$t" -- -max_total_time=120 -timeout=10 -rss_limit_mb=2048
+          done
 
       - name: Keep crashing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-crashes
-          path: crashes/
+          path: fuzz/artifacts/
           retention-days: 14

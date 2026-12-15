@@ -1,0 +1,15 @@
+[package]
+name = "epub-2-eleven"
+description = "Strip the furniture from an EPUB so ElevenLabs reads the book, and nothing else."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+futures = "0.3"
+epub-2-eleven-core = { path = "../core" }
+gpui = "0.3"
+# font-kit is the macOS text system (there is no text without it). runtime_shaders compiles the shaders at
+# launch, so building needs no Metal toolchain (Xcode installs that separately).
+gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
