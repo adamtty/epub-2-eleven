@@ -56,8 +56,27 @@ count, so you know what ElevenLabs will bill before you upload. ⌘1 and ⌘2 sw
 
 ## Install
 
-epub-2-eleven is a macOS app for Apple silicon (macOS 11 or newer). Build it from source; you need
-[Rust](https://rustup.rs) and the Xcode command line tools (`xcode-select --install`).
+epub-2-eleven is a macOS app for Apple silicon (macOS 11 or newer).
+
+1. Download `epub-2-eleven-<version>-macos-arm64.zip` from the
+   [latest release](https://github.com/adamtty/epub-2-eleven/releases/latest) and unzip it.
+2. Move `epub-2-eleven.app` to Applications.
+3. The app isn't signed with an Apple Developer ID, so macOS blocks it the first time. Try to open
+   it, then go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**
+   (once). Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/epub-2-eleven.app`.
+
+To check a download, use the `SHA256SUMS` file and the build attestation attached to the release:
+
+```bash
+shasum -a 256 -c SHA256SUMS --ignore-missing
+gh attestation verify epub-2-eleven-<version>-macos-arm64.zip --repo adamtty/epub-2-eleven
+```
+
+The second command checks the zip was built from this repository by its release workflow.
+
+### Build from source
+
+You need [Rust](https://rustup.rs) and the Xcode command line tools (`xcode-select --install`).
 
 ```bash
 git clone https://github.com/adamtty/epub-2-eleven && cd epub-2-eleven
@@ -65,10 +84,9 @@ scripts/build-app.sh
 cp -R target/release/bundle/macos/epub-2-eleven.app /Applications/
 ```
 
-The app is signed ad hoc, so the first time you open it, right-click it in Finder and choose
-**Open**.
+### Using it
 
-Then open a book: click **Open** (⌘O), drop an EPUB on the window, or use **Open With** on an EPUB
+Open a book: click **Open** (⌘O), drop an EPUB on the window, or use **Open With** on an EPUB
 in Finder. Check the chapters and lines, then click **Export EPUB** (⌘E). The cleaned copy is
 written next to the original as `<name>-elevenlabs.epub`.
 
@@ -132,6 +150,35 @@ cargo +nightly fuzz run package corpus/package -- -max_total_time=60
 | `core/src/markup.rs`, `tree.rs` | the hardened XML/HTML parsing and the document tree |
 | `app/src/main.rs` | the window |
 | `scripts/build-app.sh` | builds and signs the app bundle |
+| `scripts/sign-release.sh` | signs with a Developer ID and notarises (the release workflow) |
+| `scripts/verify-release.sh` | rebuilds a release and checks it matches |
+
+## Reproducible builds
+
+Every release can be rebuilt from its tag and checked byte for byte. `BUILDINFO`, attached to each
+release, records the commit, Xcode, macOS SDK and Rust versions it was built with. On an Apple
+silicon Mac with that Xcode selected:
+
+```bash
+scripts/verify-release.sh v0.2.0
+```
+
+This downloads the release, checks its checksum and build attestation, rebuilds the app from the
+tag's source and compares every file. Code signatures can't be reproduced (they record the signing
+tool and, for a Developer ID, a certificate and time), so executables are compared without them and
+the signature files are skipped. Everything else has to match. CI builds the app twice in different
+folders every week to catch anything that would break this.
+
+## Releasing
+
+1. Bump `version` in `Cargo.toml` (and the lockfile: `cargo update -w`), merge it.
+2. Push a signed tag: `git tag -s v0.2.0 -m "epub-2-eleven 0.2.0" && git push origin v0.2.0`.
+
+The release workflow checks the tag matches `Cargo.toml`, builds the app, and publishes the zip
+with `SHA256SUMS`, `BUILDINFO`, the build attestation and the license files. Builds are ad-hoc
+signed unless the `release` environment has the Apple secrets (`APPLE_CERTIFICATE`,
+`APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_API_ISSUER`, `APPLE_API_KEY`,
+`APPLE_API_KEY_P8`), in which case it's signed with the Developer ID and notarised.
 
 ## Uninstall
 
