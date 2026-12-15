@@ -300,7 +300,7 @@ fn failed_export_leaves_no_temp_file() {
     assert_eq!(left, ["book.epub"]);
 }
 
-// Found by fuzzing the Python version; the crashing inputs are in tests/fuzz-corpus/.
+// Found by fuzzing; the crashing inputs are in fuzz/corpus/.
 
 #[test]
 fn control_characters_in_a_chapter_are_dropped() {
@@ -322,7 +322,7 @@ fn control_characters_in_a_chapter_are_dropped() {
 
 #[test]
 fn fuzz_corpus_regressions_read_cleanly() {
-    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fuzz-corpus/chapter");
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz/corpus/chapter");
     let dir = tempfile::tempdir().unwrap();
     let mut seeds: Vec<_> = std::fs::read_dir(&corpus)
         .unwrap()

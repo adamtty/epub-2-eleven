@@ -1033,6 +1033,7 @@ name = "epub-2-eleven"
 version = "0.2.0"
 dependencies = [
  "epub-2-eleven-core",
+ "futures",
  "gpui",
  "gpui_platform",
 ]

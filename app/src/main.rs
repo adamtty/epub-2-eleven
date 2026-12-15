@@ -1275,8 +1275,25 @@ fn set_menus(cx: &mut App) {
     ]);
 }
 
+/// A path macOS asked the app to open: a book dropped on the Dock icon, double-clicked in Finder,
+/// or chosen with Open With. Anything that isn't a local file is ignored.
+fn path_from_url(url: &str) -> Option<PathBuf> {
+    let path = url.strip_prefix("file://")?;
+    let path = PathBuf::from(epubclean::text::unquote(path));
+    path.is_file().then_some(path)
+}
+
 fn main() {
-    application().run(|cx: &mut App| {
+    // Finder hands books over as file:// URLs, at launch or later; they wait in this channel until
+    // the window can take them.
+    let (opened, mut to_open) = futures::channel::mpsc::unbounded::<PathBuf>();
+    let app = application();
+    app.on_open_urls(move |urls| {
+        for path in urls.iter().filter_map(|url| path_from_url(url)) {
+            opened.unbounded_send(path).ok();
+        }
+    });
+    app.run(move |cx: &mut App| {
         cx.bind_keys([
             KeyBinding::new("cmd-o", OpenBook, None),
             KeyBinding::new("cmd-e", ExportBook, None),
@@ -1304,7 +1321,7 @@ fn main() {
         .detach();
 
         let bounds = Bounds::centered(None, size(px(1240.), px(840.)), cx);
-        cx.open_window(
+        let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
@@ -1329,8 +1346,21 @@ fn main() {
                     view
                 })
             },
-        )
-        .detach_and_log_err(cx);
+        );
         cx.activate(true);
+
+        cx.spawn(async move |cx| {
+            use futures::StreamExt;
+            let Ok(window) = window.await else { return };
+            while let Some(path) = to_open.next().await {
+                window
+                    .update(cx, |view, window, cx| {
+                        window.activate_window();
+                        view.open(path, cx);
+                    })
+                    .ok();
+            }
+        })
+        .detach();
     });
 }
