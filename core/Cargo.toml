@@ -15,7 +15,7 @@ fancy-regex = "0.21"
 html5ever = "0.40"
 htmlize = { version = "1.1", features = ["unescape"] }
 markup5ever_rcdom = "0.40"
-quick-xml = "0.42"
+quick-xml = "0.43"
 regex = "1"
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }
