@@ -11,7 +11,7 @@ name = "epubclean"
 
 [dependencies]
 caseless = "0.2"
-fancy-regex = "0.21"
+fancy-regex = "0.22"
 html5ever = "0.40"
 htmlize = { version = "1.1", features = ["unescape"] }
 markup5ever_rcdom = "0.40"
